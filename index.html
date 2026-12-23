@@ -107,6 +107,10 @@
   .wordpad .ctl.fire{min-width:96px;font-size:16px;background:var(--electric);color:#fff}
   .wordpad .ctl.fire:active{background:var(--plum-deep)}
   .wordpad .tools{display:flex;gap:6px}
+  /* game length (free play only): quick or full */
+  .controls.runlen{gap:10px;justify-content:center;flex-wrap:nowrap} .runlen .ctl{font-size:13px;height:44px;min-width:120px;padding:0 14px;border-radius:999px;border:2px solid var(--electric)} .runlen .ctl.on{background:var(--electric);color:#fff}
+  body.mode-paid .controls.runlen{display:none!important}
+  @media (orientation:landscape) and (max-height:560px){ .controls.runlen{display:none!important} }
   @media (min-height:720px){ .dpad{grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,46px)} }
   @media (pointer:fine){ .controls{opacity:.92} }
   /* ===== ORIENTATION-AWARE PLAY AREA (JS adds body.is-portrait / .is-landscape from the canvas aspect) =====
@@ -1245,6 +1249,10 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
       </div>
       <button class="ctl fire" id="btnPlay" type="button" aria-label="Play your word">PLAY</button>
     </div>
+    <div class="controls runlen" role="group" aria-label="Game length">
+      <button class="ctl" id="lenQuick" type="button" aria-pressed="true" aria-label="New quick game, 36 tiles">QUICK GAME</button>
+      <button class="ctl" id="lenFull" type="button" aria-pressed="false" aria-label="New full game, 100 tiles">FULL GAME</button>
+    </div>
 
     <footer class="foot">
       <div class="tag">a FinnBots game</div>
@@ -1266,7 +1274,7 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
         <li>Keyboard: click a square and <b>type</b> the word. Space flips across/down, Backspace undoes, Enter plays.</li>
         <li>Your first word covers the ★. Every word after that must join one already on the board.</li>
         <li><b>DL/TL</b> double or triple a letter, <b>DW/TW</b> the whole word. Use all 7 tiles for a <b>+35</b> bonus.</li>
-        <li>It ends when the bag is empty and someone uses their last tile. 2:00 a turn; miss three turns in a row and you forfeit.</li>
+        <li>It ends when the bag is empty and someone uses their last tile. A free game is a <b>quick one</b> with 36 tiles, or press <b>FULL GAME</b> for all 100. 2:00 a turn; miss three turns in a row and you forfeit.</li>
         <li>Your points rank on the leaderboard, win or lose, and today's tile bag is the same for everyone.</li>
       </ul>
       <p class="safe">Free play never touches a wallet, never asks for a seed phrase, and never moves a Bot.</p>
@@ -1394,13 +1402,17 @@ function isWord(w){ if(!DICT.ready || w.length<2) return false; let nd=0;
   for (let i=0;i<w.length;i++){ nd=child(nd, w.charCodeAt(i)-96); if(nd<0) return false; } return DICT.term[nd]===1; }
 
 /* ---- RUN STATE ------------------------------------------------------------ */
-function newRun(){
+/* QUICK (23 Dec 2026: 6 played in a week, 0 finished; a full bag is ~25 turns each): free play starts on the first 36 tiles of the
+   same daily bag, ~8 turns each, and FULL GAME is one tap away. newRun() with no argument is the full bag; a paid run always is. */
+const QUICK_TILES = 36;
+function newRun(quick){
   const bag=[];
   for (const k in TILES) for (let i=0;i<TILES[k][1];i++) bag.push(k);
   /* the ONLY Math.random draws of a run's setup: the daily-seed layer pins them, so
      today's bag is the same bag for everyone. Rack shuffles never touch Math.random. */
   for (let i=bag.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); const t=bag[i]; bag[i]=bag[j]; bag[j]=t; }
-  const s = { phase:'play', turn:'you', timeMs:0, turnLeft:TURN_MS, botWait:0,
+  if (quick) bag.splice(0, bag.length-QUICK_TILES);   // draws pop from the end, so the opening racks are the full game's
+  const s = { phase:'play', quick:!!quick, turn:'you', timeMs:0, turnLeft:TURN_MS, botWait:0,
     B:new Uint8Array(N*N), BL:new Uint8Array(N*N), OWN:new Uint8Array(N*N), onBoard:0,
     bag, hand:[], botHand:[], nextId:1, pending:[],
     score:0, bot:0, best:0, botBest:0, words:0, plays:0, botPlays:0, bingos:0,
@@ -1687,7 +1699,7 @@ if(HEADLESS){
     wordsFile = cands.find(p=>p && fs.existsSync(p)) || null;
     if (wordsFile) loadWords(fs.readFileSync(wordsFile,'utf8'));
   } catch (e) {}
-  module.exports = { CFG, RUN, N, MID, RACK, BINGO, TURN_MS, BOT_AIM, TILES, BONUS, DICT, wordsFile,
+  module.exports = { CFG, RUN, N, MID, RACK, BINGO, TURN_MS, BOT_AIM, TILES, QUICK_TILES, BONUS, DICT, wordsFile,
     newRun, stepGame, loadWords, isWord, evaluate, genMoves, chooseBot, playMove, familiar, botMayPlay,
     place, unplace, recall, submit, swap, pass, shuffleRack, moveTile };
 }
@@ -1699,6 +1711,7 @@ if(!HEADLESS){
   /* integer SUPERSAMPLE: every draw call stays in game units, text stays crisp */
   const SS=2; cv.width=RUN.w*SS; cv.height=RUN.h*SS; ctx.setTransform(SS,0,0,SS,0,0);
   const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let quick=true; try{ quick=localStorage.getItem('wordswithbots-quick')!=='0'; }catch(e){}
   let s=freshRun(), active=true, prevPhase='play';
   const ui = { sel:null, drag:null, cursor:null, picker:null, swapMode:false, swapSel:new Set(), passArm:0, hover:null };
 
@@ -1752,9 +1765,16 @@ if(!HEADLESS){
      random bag, so a free player's first game and every retry were NOT today's challenge
      (measured 2026-10-10: first load "?dreaty", resumeFree "tihhaaw"). The layer is now in
      <head>, so FB_SEED exists when `let s=freshRun()` runs at load; verify-reseed.js. */
-  function freshRun(){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(); }
+  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(quick && !full && !document.body.classList.contains('mode-paid')); }
   function restart(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); paidO.classList.remove('show'); }
   document.getElementById('restartBtn').onclick=restart;
+  const lenBtns=['lenQuick','lenFull'].map(k=>document.getElementById(k)); let lenArm=0, lenAt=0;
+  function syncLen(){ lenBtns.forEach((b,k)=>{ if(b){ const on=s.quick===(k===0); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } }); }
+  lenBtns.forEach((b,k)=>{ if(b) b.addEventListener('click', ()=>{ if(document.body.classList.contains('mode-paid')) return;
+    /* a thumb that slips off PLAY must not throw a game away: once a word is down, a new game needs a second press */
+    const now=performance.now(); if(s.phase==='play' && s.plays>0 && !(lenArm===k+1 && now-lenAt<3000)){ lenArm=k+1; lenAt=now; say(s,'Press again to start a new '+(k?'full':'quick')+' game',2800); return; }
+    lenArm=0; quick=k===0; try{ localStorage.setItem('wordswithbots-quick', quick?'1':'0'); }catch(e){} restart(); syncLen(); }); });
+  syncLen();
   function pad(n,w){ return String(n).padStart(w,'0'); }
   function mmss(ms){ const t=Math.max(0,Math.ceil(ms/1000)); return Math.floor(t/60)+':'+pad(t%60,2); }
   function verdict(){ return s.endReason==='forfeit' ? 'FORFEIT' : s.won ? 'YOU WIN' : (s.score===s.bot ? 'DRAW' : 'BOT WINS'); }
@@ -1972,9 +1992,9 @@ if(!HEADLESS){
     const b=document.getElementById(id); if (b) b.addEventListener('click', ()=>act(name)); }
 
   // ---- engine contract (Paid layer arms/observes a run) ----
-  function startRun(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ s=freshRun(); resetUi(); active=false; }
-  function resumeFree(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
+  function startRun(){ s=freshRun(true); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function idleForPaid(){ s=freshRun(true); resetUi(); active=false; }
+  function resumeFree(){ s=freshRun(); syncLen(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
   window.WordswithBotsEngine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s };
   function endRun(){ active=false; syncHUD();
     const res={ score:s.score|0, bot:s.bot|0, best:s.best|0, timeMs:Math.round(s.timeMs), won:s.won };
