@@ -110,6 +110,9 @@
   /* game length (free play only): quick or full */
   .controls.runlen{gap:10px;justify-content:center;flex-wrap:nowrap} .runlen .ctl{font-size:13px;height:44px;min-width:120px;padding:0 14px;border-radius:999px;border:2px solid var(--electric)} .runlen .ctl.on{background:var(--electric);color:#fff}
   body.mode-paid .controls.runlen{display:none!important}
+  #btnShow{border-color:var(--amber)} #btnShow:disabled{opacity:.35;cursor:default} #btnShow.on{background:var(--amber);color:var(--plum-deep)}
+  .ctl.fire.glow{outline:4px solid #ffd23f;outline-offset:3px}
+  @media (max-width:480px){ .controls.runlen .ctl{min-width:0!important;padding:0 11px} }
   @media (orientation:landscape) and (max-height:560px){ .controls.runlen{display:none!important} }
   @media (min-height:720px){ .dpad{grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,46px)} }
   @media (pointer:fine){ .controls{opacity:.92} }
@@ -1250,7 +1253,8 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
       </div>
       <button class="ctl fire" id="btnPlay" type="button" aria-label="Play your word">PLAY</button>
     </div>
-    <div class="controls runlen" role="group" aria-label="Game length">
+    <div class="controls runlen" role="group" aria-label="Help and game length">
+      <button class="ctl" id="btnShow" type="button" disabled aria-label="Show me a word, free play only, costs 5 points">SHOW ME</button>
       <button class="ctl" id="lenQuick" type="button" aria-pressed="true" aria-label="New quick game, 36 tiles">QUICK GAME</button>
       <button class="ctl" id="lenFull" type="button" aria-pressed="false" aria-label="New full game, 100 tiles">FULL GAME</button>
     </div>
@@ -1271,7 +1275,7 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
       <h2 id="rulesTitle">HOW TO PLAY</h2>
       <ul class="rules">
         <li>You are <b>Bot 2969</b>. Make words on the board from your 7 tiles and outscore the <b>Bot</b>.</li>
-        <li><b>Drag</b> a tile onto the board, or tap a tile then a square. Tap a placed tile to take it back. Press <b>PLAY</b>.</li>
+        <li><b>Drag</b> a tile onto the board, or tap a tile then a square. Tap a placed tile to take it back. Press <b>PLAY</b>. Stuck in free play? <b>SHOW ME</b> finds you a word and costs 5 points.</li>
         <li>Keyboard: click a square and <b>type</b> the word. Space flips across/down, Backspace undoes, Enter plays.</li>
         <li>Your first word covers the ★. Every word after that must join one already on the board.</li>
         <li><b>DL/TL</b> double or triple a letter, <b>DW/TW</b> the whole word. Use all 7 tiles for a <b>+35</b> bonus.</li>
@@ -1406,6 +1410,28 @@ function isWord(w){ if(!DICT.ready || w.length<2) return false; let nd=0;
 /* QUICK (23 Dec 2026: 6 played in a week, 0 finished; a full bag is ~25 turns each): free play starts on the first 36 tiles of the
    same daily bag, ~8 turns each, and FULL GAME is one tap away. newRun() with no argument is the full bag; a paid run always is. */
 const QUICK_TILES = 36;
+/* HELP (25 Dec 2026: 7 opened it in a fortnight, 1 stayed two minutes, 0 finished; the first screen is an empty 225-square board).
+   FREE PLAY ONLY (a paid run sets noHints): a newcomer's first two words are shown tile by tile, and SHOW ME gives a word when asked.
+   Short everyday words, never one from this list: the reader may be a child. No Math.random here: today's tiles stay today's. */
+const SHOW_PTS = 5, STUCK_MS = 25000;
+const NOT_SHOWN = new Set('abuse acid adult aids beer blood bomb butts corps crack crime cult dead death debt devil die died dies drug drugs drunk dumb dying evil fat fight grave gun guns harm hate jail kill kills knife loan loans naked panic pill pills poker punch raid shoot shot shots slave smoke spank sperm strip thong toxic tumor ugly virus war wars weed wine wines'.split(' '));
+function wordFor(s){ if (!yourTurn(s)) return null;
+  const all = genMoves(s, s.hand.filter(h=>h.ch!=='?')).filter(m=>m.word.length>=3 && m.word.length<=5).sort((a,b)=>b.score-a.score || (a.word<b.word?-1:a.word>b.word?1:0) || a.dir-b.dir || a.line-b.line || a.start-b.start);
+  let ok=[]; for (const m of all){ const ev=evaluate(s, m.P); if (ev.ok && ev.words.every(w=>familiar(w.w) && !NOT_SHOWN.has(w.w))) ok.push(m); }
+  if (!ok.length) return null;
+  const aim=ok[0].score*0.7; return ok.reduce((a,b)=>Math.abs(b.score-aim)<Math.abs(a.score-aim)-1e-9?b:a); }
+const guided = s => yourTurn(s) && !s.noHints && s.plays<2;
+const canHint = s => yourTurn(s) && !s.noHints && !s.show;
+function hint(s){ if (!canHint(s)) return { ok:false };
+  const m=wordFor(s); if (!m) return { ok:false, none:true };
+  s.pending=[]; s.show=m; s.shown++; s.score=Math.max(0, s.score-SHOW_PTS); return { ok:true, word:m.word }; }
+const stuck = s => canHint(s) && !s.pending.length && TURN_MS-s.turnLeft>STUCK_MS;
+/* the next thing to do towards move m: { tile, r, c } (a hand id and its square), { play:true }, or null when the player has started a word of their own */
+function nextTile(s, m){ const left=m.P.filter(p=>!s.pending.some(q=>q.r===p.r&&q.c===p.c&&q.L===p.L));
+  if (s.pending.length!==m.P.length-left.length) return null;
+  if (!left.length) return { play:true };
+  const h=s.hand.find(h=>!s.pending.some(q=>q.id===h.id) && h.ch===chr(left[0].L)); return h ? { tile:h.id, L:left[0].L, r:left[0].r, c:left[0].c } : null; }
+
 function newRun(quick){
   const bag=[];
   for (const k in TILES) for (let i=0;i<TILES[k][1];i++) bag.push(k);
@@ -1418,7 +1444,7 @@ function newRun(quick){
     bag, hand:[], botHand:[], nextId:1, pending:[],
     score:0, bot:0, best:0, botBest:0, words:0, plays:0, botPlays:0, bingos:0,
     scoreless:0, timeouts:0, turns:0, last:null, msg:'', msgT:0, endReason:'', won:false,
-    shuf:0x9e3779b9, lives:1 };
+    shuf:0x9e3779b9, lives:1, noHints:false, show:null, shown:0 };
   refill(s, s.hand, RACK); refill(s, s.botHand, RACK);
   return s;
 }
@@ -1496,7 +1522,7 @@ function endGame(s, why, who){
   s.phase = s.won ? 'won' : 'dead';
   return 'over';
 }
-function toBot(s){ s.turn='bot'; s.botWait=BOT_MS; s.turns++; }
+function toBot(s){ s.show=null; s.turn='bot'; s.botWait=BOT_MS; s.turns++; }
 function toYou(s){ s.turn='you'; s.turnLeft=TURN_MS; s.turns++; }
 
 /* ---- PLAYER ACTIONS (the browser half and the gates both call these) ------ */
@@ -1701,7 +1727,7 @@ if(HEADLESS){
     if (wordsFile) loadWords(fs.readFileSync(wordsFile,'utf8'));
   } catch (e) {}
   module.exports = { CFG, RUN, N, MID, RACK, BINGO, TURN_MS, BOT_AIM, TILES, QUICK_TILES, BONUS, DICT, wordsFile,
-    newRun, stepGame, loadWords, isWord, evaluate, genMoves, chooseBot, playMove, familiar, botMayPlay,
+    newRun, stepGame, loadWords, isWord, evaluate, genMoves, wordFor, guided, canHint, hint, stuck, nextTile, NOT_SHOWN, SHOW_PTS, STUCK_MS, chooseBot, playMove, familiar, botMayPlay,
     place, unplace, recall, submit, swap, pass, shuffleRack, moveTile };
 }
 
@@ -1766,7 +1792,7 @@ if(!HEADLESS){
      random bag, so a free player's first game and every retry were NOT today's challenge
      (measured 2026-10-10: first load "?dreaty", resumeFree "tihhaaw"). The layer is now in
      <head>, so FB_SEED exists when `let s=freshRun()` runs at load; verify-reseed.js. */
-  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(quick && !full && !document.body.classList.contains('mode-paid')); }
+  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} const paid=document.body.classList.contains('mode-paid'), r=newRun(quick && !full && !paid); if (paid) r.noHints=true; return r; }
   function restart(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); paidO.classList.remove('show'); }
   document.getElementById('restartBtn').onclick=restart;
   const lenBtns=['lenQuick','lenFull'].map(k=>document.getElementById(k)); let lenArm=0, lenAt=0;
@@ -1817,6 +1843,23 @@ if(!HEADLESS){
       ctx.imageSmoothingEnabled=false; ctx.drawImage(hero.img,hero.sx,hero.sy,hero.sw,hero.sh, x+(sz-hero.sw*k)/2, y+(sz-hero.sh*k)/2, hero.sw*k, hero.sh*k); }
     else { ctx.fillStyle=C.amber; rr(x+4,y+4,sz-8,sz-8,6); ctx.fill(); } }
   function rackSlot(i){ const n=RACK, w=n*RUN.rackT+(n-1)*RUN.rackGap, x0=(RUN.w-w)/2; return { x:x0+i*(RUN.rackT+RUN.rackGap), y:RUN.rackY }; }
+  /* what to press next, as a glow. The word is worked out once a turn, never per frame. A player who starts a word of their own is left alone. */
+  let knows=false; try{ knows=localStorage.getItem('wordswithbots-knows')==='1'; }catch(e){}
+  let gRun=null, gTurn=-1, gMove=null, btnPlay=document.getElementById('btnPlay'), btnShow=document.getElementById('btnShow');
+  function pointAt(){ if (!active || !yourTurn(s) || ui.swapMode || ui.picker) return null;
+    let m=s.show;
+    if (!m){ if (knows || !guided(s)) return null; if (gRun!==s || gTurn!==s.turns){ gRun=s; gTurn=s.turns; gMove=wordFor(s); } m=gMove; if (!m) return null; }
+    const n=nextTile(s, m); if (!n) return null; if (n.play) return { play:true, word:m.word };
+    const id=ui.drag && ui.drag.from==='rack' ? ui.drag.id : ui.sel, h=s.hand.find(t=>t.id===id);
+    return h && h.ch===chr(n.L) ? { r:n.r, c:n.c } : { rack:s.hand.findIndex(t=>t.id===n.tile) }; }
+  function guideLine(pt){ if (pt) return pt.play ? pt.word.toUpperCase()+' is a word. Press PLAY' : pt.rack>=0 ? (s.pending.length ? 'Next: tap the glowing letter' : (s.onBoard ? 'Join a word on the board: tap the glowing letter' : 'Tap the glowing letter')) : 'Now tap the glowing square';
+    return stuck(s) ? 'Stuck? Press SHOW ME for a word' : ''; }
+  function drawGlow(pt){ if (!pt || pt.play) return; const q=pt.rack>=0 ? { ...rackSlot(pt.rack), z:RUN.rackT } : { x:pt.c*CS, y:TOP+pt.r*CS, z:CS };
+    ctx.save(); ctx.globalAlpha=reduce?1:0.86+0.14*Math.sin(performance.now()/180); ctx.strokeStyle='#ffd23f'; ctx.lineWidth=6; rr(q.x-3,q.y-3,q.z+6,q.z+6,11); ctx.stroke(); ctx.restore(); }
+  function syncShow(pt){ if (!knows && s.plays>=2 && !s.noHints){ knows=true; try{ localStorage.setItem('wordswithbots-knows','1'); }catch(e){} }
+    const on=!!(active && canHint(s) && !ui.swapMode && !(pt && !s.show)), lit=on && stuck(s), go=!!(pt && pt.play);
+    if (btnShow){ if (btnShow.disabled===on) btnShow.disabled=!on; if (btnShow.classList.contains('on')!==lit) btnShow.classList.toggle('on', lit); }
+    if (btnPlay && btnPlay.classList.contains('glow')!==go) btnPlay.classList.toggle('glow', go); }
   function drawTop(){
     const yourT = s.turn==='you' && s.phase==='play';
     ctx.fillStyle='#1d1722'; ctx.fillRect(0,0,RUN.w,TOP);
@@ -1899,18 +1942,19 @@ if(!HEADLESS){
   function pickCell(k){ const col=k%7, row=Math.floor(k/7); return { x:(RUN.w-7*64)/2+col*64+4, y:TOP+120+row*66 }; }
   function botWordsShown(){ const L=s.last; return !!(L && L.who==='bot' && L.wordCells && L.wordCells.length &&
     (s.timeMs-L.t<6000 || (s.turn==='you' && !s.pending.length))); }
-  function drawMsg(){
-    let m = s.msgT>0 ? s.msg : '';
+  function drawMsg(pt){
+    let m = s.msgT>0 ? s.msg : '', big=false;
     if (!DICT.ready) m = dictErr || 'Loading the word list…';
     else if (!m && s.last && s.timeMs-s.last.t<(s.last.who==='bot'?6000:3500)){ const L=s.last, who=L.who==='you'?'You':'Bot';
       m = L.timedOut ? 'Time ran out — turn passed' : L.passed ? who+' passed' : L.swapped ? who+' swapped '+L.swapped+' tile'+(L.swapped>1?'s':'')
         : who+' played '+L.words.map(w=>w.toUpperCase()).join(', ')+' for '+L.score+(L.bingo?' — BINGO!':'')
           + (L.who==='bot' ? (L.words.length>1 ? ' — all real words' : ' — a real word') : ''); }
+    if (DICT.ready && !(s.msgT>0) && !(s.last && s.last.who==='bot' && s.timeMs-s.last.t<2600)){ const g=guideLine(pt); if (g){ m=g; big=true; } }
     if (!m) return;
-    ctx.font='600 15px "Plus Jakarta Sans",system-ui'; const w=Math.min(RUN.w-24, ctx.measureText(m).width+28), x=(RUN.w-w)/2, y=TOP+N*CS-48;
-    ctx.fillStyle='rgba(29,23,34,.9)'; rr(x,y,w,34,17); ctx.fill(); ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(m, RUN.w/2, y+17, RUN.w-40);
+    ctx.font=(big?'700 21px':'600 15px')+' "Plus Jakarta Sans",system-ui'; const w=Math.min(RUN.w-24, ctx.measureText(m).width+28), x=(RUN.w-w)/2, y=TOP+N*CS-48, hh=34;
+    ctx.fillStyle=big?'#ffd23f':'rgba(29,23,34,.9)'; rr(x,y-(big?3:0),w,hh+(big?6:0),17); ctx.fill(); ctx.fillStyle=big?'#2a2230':'#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(m, RUN.w/2, y+17, RUN.w-40);
   }
-  function draw(){ ctx.setTransform(SS,0,0,SS,0,0); drawTop(); drawBoard(); drawRack(); drawPicker(); drawMsg(); drawDrag(); }
+  function draw(){ const pt=pointAt(); syncShow(pt); ctx.setTransform(SS,0,0,SS,0,0); drawTop(); drawBoard(); drawRack(); drawGlow(pt); drawPicker(); drawMsg(pt); drawDrag(); }
 
   /* ======================= INPUT ======================= */
   function toGame(e){ const r=cv.getBoundingClientRect(); return { x:(e.clientX-r.left)/r.width*RUN.w, y:(e.clientY-r.top)/r.height*RUN.h }; }
@@ -1926,6 +1970,8 @@ if(!HEADLESS){
     if (!canAct()) return;
     ui.picker=null;
     if (name==='play'){ ui.swapMode=false; const ev=submit(s); if (ev.ok){ blip(880,0.12); ui.sel=null; ui.cursor=null; } else blip(160,0.15); }
+    else if (name==='show'){ ui.swapMode=false; const had=s.score, h=hint(s); if (h.ok){ ui.sel=null; ui.cursor=null; blip(700,0.12); if (had>s.score) say(s,'Here is a word. That cost '+(had-s.score)+' points',1500); }
+      else if (h.none) say(s,'No short word here: SWAP gives you new letters',3000); }
     else if (name==='shuffle'){ shuffleRack(s); blip(440,0.04); }
     else if (name==='recall'){ recall(s); ui.sel=null; }
     else if (name==='swap'){ if (!ui.swapMode){ recall(s); ui.swapMode=true; ui.swapSel.clear(); say(s,'Pick the tiles to swap',2200); }
@@ -1989,12 +2035,12 @@ if(!HEADLESS){
       if (mv[0]) c.dir='V'; else c.dir='H'; ui.cursor=c; e.preventDefault(); return; }
     if (/^[a-zA-Z]$/.test(e.key)){ typeLetter(e.key.toLowerCase()); e.preventDefault(); }
   });
-  for (const [id,name] of [['btnPlay','play'],['btnShuffle','shuffle'],['btnRecall','recall'],['btnSwap','swap'],['btnPass','pass']]){
+  for (const [id,name] of [['btnPlay','play'],['btnShuffle','shuffle'],['btnRecall','recall'],['btnSwap','swap'],['btnPass','pass'],['btnShow','show']]){
     const b=document.getElementById(id); if (b) b.addEventListener('click', ()=>act(name)); }
 
   // ---- engine contract (Paid layer arms/observes a run) ----
-  function startRun(){ s=freshRun(true); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ s=freshRun(true); resetUi(); active=false; }
+  function startRun(){ s=freshRun(true); s.noHints=true; resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function idleForPaid(){ s=freshRun(true); s.noHints=true; resetUi(); active=false; }
   function resumeFree(){ s=freshRun(); syncLen(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
   window.WordswithBotsEngine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s };
   function endRun(){ active=false; syncHUD();
